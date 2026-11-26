@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>E-Ink Monitor Manager · v1.5</title>
+<style>
+:root{--bg:#f3f5f8;--navy:#254b77;--ink:#1d2939;--muted:#718096;--line:#e2e7ed;--red:#bd2929;--green:#17764c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font-family:"Segoe UI","Microsoft YaHei UI",Arial,sans-serif;color:var(--ink)}
+.app{margin:0;max-width:none;height:100vh;background:#f8f9fb;display:grid;grid-template-columns:210px minmax(0,1fr);grid-template-rows:67px minmax(0,1fr) 29px}
+header{grid-column:1/3;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 24px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700}
+.logo{width:42px;height:42px;border-radius:10px;background:var(--navy);color:white;display:grid;place-items:center;font-size:23px}
+.brand small{display:block;font-size:11px;color:var(--muted);font-weight:400;margin-top:3px}
+.badge{font-size:11px;font-weight:650;padding:6px 10px;border-radius:20px;background:#fff3dc;color:#946315}
+.good{background:#e6f5ed;color:#17764c}
+aside{background:#edf2f8;padding:20px 14px;display:flex;flex-direction:column;gap:7px}
+.section{font-size:10px;color:#8491a2;font-weight:700;margin:10px 8px}
+nav button{width:100%;border:0;background:transparent;text-align:left;padding:12px;border-radius:8px;color:#465569;cursor:pointer;font-size:13px}
+nav button.active{background:#d7e5f5;color:var(--navy);font-weight:700}
+nav button:hover{background:#e0e8f2}
+.hw{margin-top:auto;background:white;border:1px solid var(--line);border-radius:10px;padding:13px;font-size:12px}
+.hw small{display:block;color:var(--muted);margin:5px 0 9px}
+main{padding:22px 26px 28px;overflow:auto;background:#f7f8fb}
+main>h1,main>.sub,main>.card,main>.metrics,main>.toolbar{max-width:1210px}
+h1{font-size:22px;margin:0 0 5px}
+h2{font-size:15px;margin:0}
+h3{font-size:14px}
+.sub{font-size:12px;color:var(--muted);margin-bottom:20px}
+.card,.metric{background:#fff;border:1px solid var(--line);border-radius:11px;padding:17px 19px;margin-bottom:14px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.row p{margin:4px 0}
+.muted{font-size:12px;color:var(--muted)}
+.btn{border:1px solid #d6dee8;border-radius:8px;padding:9px 13px;background:#fff;color:#34465c;font-weight:600;cursor:pointer;font-size:12px}
+.btn:hover{border-color:#7190b5}
+.btn:disabled{cursor:wait;opacity:.55}
+.btn:focus-visible,nav button:focus-visible{outline:2px solid #1667ad;outline-offset:2px}
+.primary{background:var(--navy);color:white;border-color:var(--navy)}
+.buttons,.row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.toolbar{margin-bottom:13px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px}
+.metric{margin:0;padding:16px}
+.metric .label{font-size:11px;color:var(--muted)}
+.metric .value{font-size:25px;font-weight:750;margin:8px 0 2px}
+.metric .value.warn{color:var(--red)}
+.metric .foot{font-size:10px;color:var(--muted)}
+.metric .bar{height:4px;background:#eff2f5;border-radius:3px;margin-top:12px;overflow:hidden}
+.metric .bar i{display:block;height:100%;background:var(--navy)}
+.metric .bar i.warn{background:var(--red)}
+.shell{width:min(100%,540px);padding:10px;background:#242629;border-radius:14px;margin:14px auto 0;box-shadow:0 6px 18px #10182820}
+.screen{display:block;width:100%;aspect-ratio:4/3;border-radius:4px;background:white;image-rendering:pixelated}
+.caption{text-align:center;color:var(--muted);font-size:11px;margin:10px 0 2px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.field{display:flex;flex-direction:column;gap:6px;margin:10px 0;font-size:12px}
+.field input,.field select{width:100%;min-width:0;color:var(--ink);border:1px solid #d8dfe8;border-radius:7px;padding:10px;font:inherit;background:#fff}
+.field input[type=range]{accent-color:var(--navy);padding:0}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 15px}
+.check{display:flex;gap:9px;margin:12px 0;font-size:13px}
+.source-actions{margin-top:13px}
+.top-space{margin-top:15px}
+.save-toast{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;color:var(--green);background:#e6f5ed;padding:6px 12px;border-radius:20px}
+.log{background:#f5f7fa;border-radius:8px;padding:14px;font:12px/1.8 Consolas,monospace;color:#465569;margin-top:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:58vh;overflow:auto}
+.notice{font-size:13px;overflow-wrap:anywhere;margin:12px 0 0;color:var(--navy)}
+details summary{color:var(--navy);font-size:13px;cursor:pointer}
+details[open]>summary{margin-bottom:7px}
+footer{grid-column:1/3;background:white;border-top:1px solid var(--line);padding:6px 14px;font-size:11px;color:var(--muted)}
+.signature{float:right}
+@media(max-width:850px){.app{grid-template-columns:165px minmax(0,1fr)}main{padding:16px}.card{padding:13px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.app{display:flex;flex-direction:column;height:auto;min-height:100vh}header{height:60px;padding:0 12px}aside{display:block;padding:4px 8px}.section,.hw,.signature{display:none}nav{display:flex;overflow:auto}nav button{width:auto;flex:none;padding:8px}.two{grid-template-columns:1fr}main{overflow:visible}.row{flex-wrap:wrap}footer{display:block}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="brand"><div class="logo">▣</div><div>E-Ink Monitor Manager<small>AgentInk · v1.0.0</small></div></div>
+  <span class="badge" id="headerBadge">● 墨水屏未连接</span>
+</header>
+
+<aside>
+  <div class="section">工作区 / WORKSPACE</div>
+  <nav>
+    <button class="active" data-page="home">▦　运行概览</button>
+    <button data-page="device">ᛒ　设备管理</button>
+    <button data-page="source">▤　数据源管理</button>
+    <button data-page="display">▣　墨水屏设计</button>
+    <button data-page="settings">⚙　系统设置</button>
+    <button data-page="logs">≡　运行日志</button>
+  </nav>
+  <div class="hw">
+    <span class="muted">当前硬件</span><br>
+    <b>ESP32-S3 / ESP32-C3</b>
+    <small>SSD1683 · 400 × 300 · 横屏</small>
+    <span class="badge" id="hwBadge">等待 BLE 配对</span>
+  </div>
+</aside>
+
+<main id="main"></main>
+<footer><span id="feedback" role="status">就绪</span><span class="signature">BLE · SSD1683 · 400×300 Landscape</span></footer>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const main = $('main');
+const host = window.chrome?.webview;
+const red = '#ba2929';
+const demoCodex = {
+  model:'gpt-6.1-sol · low', context_rem:61, five_hour_rem:81,
+  weekly_rem:82, tasks_done:4, tasks_total:4, task_note:'Goal achieved (53m)'
+};
+const demoAntigravity = {
+  gemini_5h:96, gemini_weekly:98, gemini_5h_reset:'4h 44m', gemini_weekly_reset:'6d 23h',
+  claude_5h:100, claude_weekly:100, claude_5h_reset:'4h 44m', claude_weekly_reset:'6d 23h'
+};
+const modes = {demo:'示例数据', manual:'手动输入', local:'自动读取', file:'JSON 导入'};
+const storeKey = 'eink.monitor.v1.5';
+const eventKey = storeKey + '.events';
+const fresh = () => ({
+  codex:{...demoCodex},
+  antigravity:{...demoAntigravity},
+  codexMode:'local',
+  antigravityMode:'local',
+  auto:true,
+  seconds:60,
+  contextLow:20,
+  lowThreshold:20,
+  quietEnabled:false,
+  quietStart:'23:00',
+  quietEnd:'08:00',
+  updated:'',
+  lastSent:''
+});
+let state = fresh(), entries = [], page = 'home', editing = '', timer = 0;
+let importing = false, sending = false, sendProgress = 0, scanning = false, discovery = null, sendMessage = '', scanTimer, sendTimer, connectTimer;
+let feedback = '就绪', savedHint = '', savedTimer, startupEnabled = false;
+let cloudAuth = {signedIn:false, loginPending:false, proxy:'system', message:'尚未登录 Google。'}, cloudPending = false;
+try {
+  const saved = JSON.parse(localStorage.getItem(storeKey) || 'null');
+  if (saved && saved.codex && saved.antigravity && modes[saved.codexMode] && modes[saved.antigravityMode]) {
+    Object.assign(state, saved);
+  }
+  const logs = JSON.parse(localStorage.getItem(eventKey) || '[]');
+  if (Array.isArray(logs)) entries = logs.filter(x => typeof x === 'string').slice(-200);
+} catch {}
+const keys = ['codex', 'antigravity'], pending = {}, errors = {}, notices = {}, failCounts = {codex:0, antigravity:0};
+let connected = false, connecting = false, connectionNote = '', lastFrame = '', inFlightFrame = '', syncTimer;
+let batchPending = new Set(), batchSnapshot = '', batchTimer;
+if (!state.bleVersion) {
+  for (const key of keys) if (state[key + 'Mode'] === 'local') setSource(key, {}, 'local');
+  state.bleVersion = 2;
+  state.lastSent = '';
+}
+persist();
+
+function persist() {
+  try { localStorage.setItem(storeKey, JSON.stringify(state)); }
+  catch { notice('本次设置已生效，本机存储不可用。'); }
+}
+function notice(message) { feedback = String(message); $('feedback').textContent = feedback; }
+function log(message) {
+  entries.push(new Date().toLocaleString('zh-CN', {hour12:false}) + '  ' + message);
+  entries = entries.slice(-200);
+  try { localStorage.setItem(eventKey, JSON.stringify(entries)); } catch {}
+  if (page === 'logs' && $('events')) $('events').textContent = entries.slice().reverse().join('\n');
+}
+function report(message) { notice(message); log(message); }
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function percent(value) { return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null; }
+function toRemaining(remVal, usedVal) {
+  const r = percent(remVal);
+  if (r !== null) return Math.round(r * 10) / 10;
+  const u = percent(usedVal);
+  if (u !== null) return Math.round(Math.max(0, Math.min(100, 100 - u)) * 10) / 10;
+  return null;
+}
+function fmt(value) { return percent(value) === null ? '—' : value + '%'; }
+function safeCount(v) { return Number.isSafeInteger(v) && v >= 0 ? v : null; }
+function safeText(v, n=70) { return typeof v === 'string' ? v.trim().slice(0, n) : ''; }
+
+function cleanCodex(input) {
+  return {
+    model: safeText(input.model),
+    context_rem: toRemaining(input.context_rem, input.context_used),
+    five_hour_rem: toRemaining(input.five_hour_rem, input.five_hour_used),
+    weekly_rem: toRemaining(input.weekly_rem, input.weekly_used),
+    tasks_done: safeCount(input.tasks_done),
+    tasks_total: safeCount(input.tasks_total),
+    task_note: safeText(input.task_note)
+  };
+}
+function cleanAntigravity(input) {
+  return {
+    gemini_5h: percent(input.gemini_5h),
+    gemini_weekly: percent(input.gemini_weekly),
+    gemini_5h_reset: safeText(input.gemini_5h_reset, 24),
+    gemini_weekly_reset: safeText(input.gemini_weekly_reset, 24),
+    claude_5h: percent(input.claude_5h),
+    claude_weekly: percent(input.claude_weekly),
+    claude_5h_reset: safeText(input.claude_5h_reset, 24),
+    claude_weekly_reset: safeText(input.claude_weekly_reset, 24)
+  };
+}
+function setSource(key, data, mode) {
+  state[key] = key === 'codex' ? cleanCodex(data) : cleanAntigravity(data);
+  state[key + 'Mode'] = mode;
+}
+function sourceSummary() {
+  const a = (state.codexMode === 'local' && errors.codex) ? '读取失败' : modes[state.codexMode];
+  const b = (state.antigravityMode === 'local' && errors.antigravity) ? '读取失败' : modes[state.antigravityMode];
+  return a === b ? a : 'Codex · ' + a + ' / Antigravity · ' + b;
+}
+function timeText() {
+  const t = state.updated;
+  if (!t) return '--:--';
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(t)) return t.slice(0, 5);
+  const d = new Date(t);
+  return Number.isFinite(+d) ? d.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit', hour12:false}) : '--:--';
+}
+function inQuietHours() {
+  if (!state.quietEnabled) return false;
+  const now = new Date();
+  const cur = now.getHours() * 60 + now.getMinutes();
+  const toMin = s => { const m = /^(\d{2}):(\d{2})$/.exec(s || ''); return m ? (+m[1] * 60 + +m[2]) : 0; };
+  const a = toMin(state.quietStart), b = toMin(state.quietEnd);
+  return a <= b ? (cur >= a && cur < b) : (cur >= a || cur < b);
+}
+function isLow(val, threshold) {
+  const p = percent(val);
+  return p !== null && p <= threshold;
+}
+
+function drawScreen(canvas) {
+  canvas.width = 400; canvas.height = 300;
+  const c = canvas.getContext('2d', {willReadFrequently:true});
+  c.fillStyle = '#fff'; c.fillRect(0, 0, 400, 300);
+
+  function text(str, x, y, size, weight=400, color='#111', width=180, align='left') {
+    c.fillStyle = color;
+    const w = weight === true ? 700 : (weight === false ? 400 : weight);
+    c.font = w + ' ' + size + 'px Arial,"Microsoft YaHei UI",sans-serif';
+    c.textAlign = align;
+    let s = String(str ?? '');
+    if (c.measureText(s).width > width) {
+      while (s.length && c.measureText(s + '…').width > width) s = s.slice(0, -1);
+      s += '…';
+    }
+    c.fillText(s, Math.round(x), Math.round(y));
+    c.textAlign = 'left';
+  }
+  function rule(x, y, w, h=1) { c.fillStyle = '#111'; c.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+  function bar(x, y, label, val, reset='', alert=false) {
+    const p = percent(val);
+    const col = alert ? red : '#111';
+    text(label, x, y, 12, 700, col, 115, 'left');
+    text(fmt(val), x + 176, y, 15, 700, col, 60, 'right');
+    c.fillStyle = '#111'; c.fillRect(x, y + 5, 176, 11);
+    c.fillStyle = '#fff'; c.fillRect(x + 1, y + 6, 174, 9);
+    if (p !== null && p > 0) {
+      c.fillStyle = col;
+      c.fillRect(x + 2, y + 7, Math.round(172 * p / 100), 7);
+    }
+    if (reset) text('Reset ' + reset, x + 176, y + 28, 10, 600, col, 176, 'right');
+  }
+
+  const d = state.codex, a = state.antigravity;
+  text('CODEX', 12, 27, 23, true, '#111', 180);
+  text('Antigravity', 212, 27, 23, true, '#111', 176);
+
+  rule(12, 38, 376, 1);
+  rule(200, 10, 1, 253);
+  rule(12, 213, 176, 1);
+  rule(212, 155, 176, 1);
+  rule(12, 273, 376, 1);
+
+  text(d.model || '—', 12, 54, 11, 600, '#111', 176);
+  bar(12, 82, 'Context', d.context_rem, '', isLow(d.context_rem, state.contextLow));
+  bar(12, 129, '5H Quota', d.five_hour_rem, '', isLow(d.five_hour_rem, state.lowThreshold));
+  bar(12, 176, 'Weekly', d.weekly_rem, '', isLow(d.weekly_rem, state.lowThreshold));
+
+  text('Tasks', 12, 232, 15, true, '#111', 100);
+  const taskStr = (d.tasks_done == null || d.tasks_total == null) ? '—' : (d.tasks_done + '/' + d.tasks_total);
+  text(taskStr, 188, 232, 18, true, '#111', 80, 'right');
+  text(d.task_note || '', 12, 251, 11, false, '#111', 176);
+
+  text('Gemini Models', 212, 54, 15, true, '#111', 176);
+  bar(212, 76, '5H', a.gemini_5h, a.gemini_5h_reset, isLow(a.gemini_5h, state.lowThreshold));
+  bar(212, 119, 'Weekly', a.gemini_weekly, a.gemini_weekly_reset, isLow(a.gemini_weekly, state.lowThreshold));
+
+  text('Claude & GPT', 212, 173, 15, true, '#111', 176);
+  bar(212, 192, '5H', a.claude_5h, a.claude_5h_reset, isLow(a.claude_5h, state.lowThreshold));
+  bar(212, 235, 'Weekly', a.claude_weekly, a.claude_weekly_reset, isLow(a.claude_weekly, state.lowThreshold));
+
+  text('Updated ' + timeText(), 12, 290, 11, false, '#111', 220);
+  if (state.codexMode === 'demo' || state.antigravityMode === 'demo') {
+    text('Sample data', 388, 290, 11, false, '#111', 100, 'right');
+  }
+
+  const bitmap = c.getImageData(0, 0, 400, 300), p = bitmap.data;
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i] - p[i + 1] > 44) { p[i] = 186; p[i + 1] = 41; p[i + 2] = 41; }
+    else { const v = p[i + 1] < 168 ? 0 : 255; p[i] = p[i + 1] = p[i + 2] = v; }
+  }
+  c.putImageData(bitmap, 0, 0);
+}
+
+function currentCanvas() {
+  const canvas = document.createElement('canvas');
+  drawScreen(canvas);
+  return canvas;
+}
+function planes(canvas) {
+  const data = canvas.getContext('2d').getImageData(0, 0, 400, 300).data;
+  const packed = new Uint8Array(30000);
+  for (let i = 0; i < 120000; i++) {
+    const r = data[i * 4];
+    if (r === 255) continue;
+    packed[(r === 0 ? 0 : 15000) + (i >> 3)] |= 128 >> (i % 8);
+  }
+  let binary = '';
+  for (let i = 0; i < packed.length; i += 4096) binary += String.fromCharCode(...packed.subarray(i, i + 4096));
+  return btoa(binary);
+}
+function preview() {
+  return '<div class="shell"><canvas class="screen" role="img" aria-label="400 × 300 横屏，统一按剩余比例显示"></canvas></div>' +
+    '<div class="caption">400 × 300 px · 横屏 · 全部按剩余比例显示（满格 100%）· ' + escapeHtml(sourceSummary()) + '</div>';
+}
+function metric(title, value, desc, warning=false) {
+  return '<div class="metric"><div class="label">' + title + '</div><div class="value ' + (warning ? 'warn' : '') + '">' + fmt(value) +
+    '</div><div class="foot">' + desc + '</div><div class="bar"><i class="' + (warning ? 'warn' : '') + '" style="width:' + (percent(value) ?? 0) + '%"></i></div></div>';
+}
+const titles = {home:'运行概览', device:'设备管理', source:'数据源管理', display:'墨水屏设计', settings:'系统设置', logs:'运行日志'};
+function title(sub) { return '<h1>' + titles[page] + '</h1><div class="sub">' + sub + '</div>'; }
+function button(action, label, primary=false, disabled=false) {
+  return '<button type="button" class="btn ' + (primary ? 'primary' : '') + '" data-action="' + action + '" ' + (disabled ? 'disabled' : '') + '>' + label + '</button>';
+}
+
+function homePage() {
+  const d = state.codex, a = state.antigravity;
+  const connBadge = connected
+    ? '<span class="badge good">● 已连接墨水屏　' + escapeHtml(sourceSummary()) + '</span>'
+    : '<span class="badge">● 设备未连接　' + escapeHtml(sourceSummary()) + '</span>';
+  return title('Codex、Antigravity 剩余配额与 墨水屏状态（模型：' + escapeHtml(d.model || '未读取') + '）') +
+    '<div class="row toolbar">' + connBadge + '<div class="buttons">' +
+    button('refreshAll', '立即同步数据') +
+    button('source', '管理数据源') +
+    (connected ? button('sendBle', sending ? ('发送中 ' + sendProgress + '%') : '推送到墨水屏', true, sending) : button('device', '连接墨水屏', true)) +
+    '</div></div>' +
+    '<div class="metrics">' +
+    metric('Codex · 5H', d.five_hour_rem, '5 小时剩余额度', isLow(d.five_hour_rem, state.lowThreshold)) +
+    metric('Codex · Weekly', d.weekly_rem, '本周剩余额度', isLow(d.weekly_rem, state.lowThreshold)) +
+    metric('Context', d.context_rem, '上下文剩余空间', isLow(d.context_rem, state.contextLow)) +
+    metric('Gemini · 5H', a.gemini_5h, '5 小时剩余额度', isLow(a.gemini_5h, state.lowThreshold)) +
+    metric('Gemini · Weekly', a.gemini_weekly, '本周剩余额度', isLow(a.gemini_weekly, state.lowThreshold)) +
+    metric('Claude & GPT · 5H', a.claude_5h, '5 小时剩余额度', isLow(a.claude_5h, state.lowThreshold)) +
+    metric('Claude & GPT · Weekly', a.claude_weekly, '本周剩余额度', isLow(a.claude_weekly, state.lowThreshold)) +
+    '</div>' +
+    '<section class="card top-space"><div class="row"><h2>墨水屏最终布局预览</h2><span class="badge good">横屏 400 × 300</span></div>' +
+    preview() +
+    '<div class="row top-space"><span class="muted">左右两侧统一按「剩余比例」显示（100% 满格，用多少减多少）；定时先聚合两边数据，仅在变化时单次推送。</span>' +
+    button('display', '显示布局设置') + '</div></section>' +
+    '<section class="card row"><div><h2>自动刷新</h2><p class="muted">' +
+    (state.auto ? '每 ' + state.seconds + ' 秒同步双端数据，变化时自动推送' : '自动刷新已关闭') + '</p></div>' + button('settings', '修改设置') + '</section>';
+}
+
+function devicePage() {
+  const candidates = discovery?.candidates || [];
+  const list = candidates.map(d => '<p>' + escapeHtml(d.name) + ' <button class="btn" data-action="pair" data-id="' + escapeHtml(d.id) + '" ' + (connecting ? 'disabled' : '') + '>配对并连接</button></p>').join('');
+  return title('通过 BLE 搜索、连接和管理墨水屏') +
+    '<section class="card"><div class="row"><h2>蓝牙设备搜索</h2><span class="badge ' + (connected ? 'good' : '') + '">' + (connected ? '已连接' : '等待配对') + '</span></div>' +
+    '<p class="muted" style="margin-top:8px">给开发板上电，长按 BOOT 5 秒至蓝灯闪烁，再点击开始扫描。</p>' +
+    button('scan', scanning ? '搜索中…' : '开始扫描', true, scanning || connecting) + list +
+    '<p class="notice">' + escapeHtml(connectionNote || discovery?.error || (discovery && !list ? '未发现兼容的墨水屏，请确认 BLE 固件和 BOOT 配对状态。' : '等待配对')) + '</p></section>' +
+    '<section class="card"><h2>画面同步</h2><p class="muted">连接后自动发送当前画面，数据变化时单次同步。</p>' +
+    button('sendBle', sending ? ('发送中 ' + sendProgress + '%') : '发送当前画面', true, !connected || sending) +
+    '<p id="sendState" class="notice">' + escapeHtml(sendMessage) + '</p></section>' +
+    '<section class="card"><h2>设备信息</h2><p>主控：ESP32-S3 / ESP32-C3</p><p>屏幕：SSD1683 · 4.2 英寸</p><p>显示方向：横屏 400 × 300</p></section>';
+}
+
+function sync(force=false) {
+  if (!connected || sending) return;
+  if (!force && inQuietHours()) {
+    report('当前处于夜间免打扰时段，已暂停自动推图。');
+    return;
+  }
+  const frame = planes(currentCanvas());
+  if (!force && frame === lastFrame) return;
+  if (post('bleFrame ' + frame)) {
+    sending = true; sendProgress = 0; inFlightFrame = frame; sendMessage = '正在通过 BLE 发送… 0%';
+    if (page === 'device' || page === 'home') render();
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => { sending = false; sendMessage = '未收到传输结果，请重新连接。'; report(sendMessage); if (page === 'device' || page === 'home') render(); }, 180000);
+  }
+}
+function queueSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), 400); }
+function field(label, name, value, type='text', extra='') {
+  return '<label class="field">' + label + '<input type="' + type + '" name="' + name + '" value="' + escapeHtml(value ?? '') + '" ' + extra + '></label>';
+}
+
+function sourceCard(key) {
+  const d = state[key], mode = state[key + 'Mode'];
+  const edit = editing === key;
+  let contents = '';
+  if (edit) {
+    const num = (label, name) => field(label, name, d[name], 'number', 'min="0" max="100" step="any" placeholder="未知"');
+    const txt = (label, name, max=24) => field(label, name, d[name], 'text', 'maxlength="' + max + '"');
+    contents = '<form id="manual" data-key="' + key + '"><div class="form-grid">' +
+      (key === 'codex'
+        ? [txt('模型', 'model', 64), num('Context 剩余（%）', 'context_rem'), num('5H 剩余（%）', 'five_hour_rem'), num('Weekly 剩余（%）', 'weekly_rem'),
+           field('已完成任务', 'tasks_done', d.tasks_done, 'number', 'min="0" max="9999" step="1"'),
+           field('任务总数', 'tasks_total', d.tasks_total, 'number', 'min="0" max="9999" step="1"'),
+           txt('任务说明', 'task_note', 70)].join('')
+        : [num('Gemini 5H 剩余（%）', 'gemini_5h'), txt('Gemini 5H 重置', 'gemini_5h_reset'),
+           num('Gemini Weekly 剩余（%）', 'gemini_weekly'), txt('Gemini Weekly 重置', 'gemini_weekly_reset'),
+           num('Claude & GPT 5H 剩余（%）', 'claude_5h'), txt('Claude & GPT 5H 重置', 'claude_5h_reset'),
+           num('Claude & GPT Weekly 剩余（%）', 'claude_weekly'), txt('Claude & GPT Weekly 重置', 'claude_weekly_reset')].join('')) +
+      '</div><p class="muted">未知字段留空。</p><div class="buttons"><button class="btn primary">保存手动数据</button>' + button('cancelEdit', '取消') + '</div></form>';
+  } else {
+    contents = '<div class="buttons source-actions">' +
+      button('read-' + key, pending[key] ? '正在读取…' : '自动读取 ' + (key === 'codex' ? 'Codex' : 'Antigravity'), true, !!pending[key]) +
+      (key === 'antigravity' ? button('chooseAntigravity', '选择并跟随用量文件') : '') +
+      button('edit-' + key, '手动输入') +
+      button('demo-' + key, '使用示例') + '</div>';
+    if (key === 'antigravity') {
+      const pMode = cloudAuth.proxy === 'direct' ? 'direct' : (cloudAuth.proxy === 'system' || !cloudAuth.proxy) ? 'system' : 'custom';
+      const pUrl = pMode === 'custom' ? cloudAuth.proxy : '';
+      contents += '<div class="top-space" style="border-top:1px solid var(--line);padding-top:12px">' +
+        '<div class="buttons">' +
+        button('cloud-login', cloudPending || cloudAuth.loginPending ? '正在登录 Google…' : (cloudAuth.signedIn ? '重新登录 Google' : '登录 Google 账号'), false, cloudPending || cloudAuth.loginPending) +
+        (cloudPending || cloudAuth.loginPending ? button('cloud-cancel', '取消登录') : '') +
+        (cloudAuth.signedIn ? button('cloud-logout', '退出登录') : '') +
+        '</div>' +
+        '<p class="muted">' + escapeHtml(cloudAuth.message || '') + '</p>' +
+        '<form id="cloud-network" class="row top-space" style="align-items:flex-end">' +
+        '<label class="field" style="margin:0;min-width:150px">网络代理<select name="cloudProxyMode">' +
+        [['system','系统代理'],['direct','直连'],['custom','自定义 HTTP 代理']].map(([v,t]) => '<option value="' + v + '" ' + (v === pMode ? 'selected' : '') + '>' + t + '</option>').join('') +
+        '</select></label>' +
+        '<label class="field" style="margin:0;flex:1">代理地址<input type="text" name="cloudProxyUrl" value="' + escapeHtml(pUrl) + '" placeholder="http://127.0.0.1:7890" ' + (pMode === 'custom' ? '' : 'disabled') + '></label>' +
+        '<button class="btn">保存代理</button></form></div>';
+    }
+  }
+  const summaryText = key === 'codex'
+    ? '模型 ' + (d.model || '—') + ' · 5H 剩余 ' + fmt(d.five_hour_rem) + ' · Weekly 剩余 ' + fmt(d.weekly_rem) + ' · Context 剩余 ' + fmt(d.context_rem)
+    : 'Gemini 5H ' + fmt(d.gemini_5h) + ' / W ' + fmt(d.gemini_weekly) + ' · Claude & GPT 5H ' + fmt(d.claude_5h) + ' / W ' + fmt(d.claude_weekly);
+  return '<section class="card"><div class="row"><div><h2>' + (key === 'codex' ? 'OpenAI Codex' : 'Google Antigravity') + '</h2><p class="muted">' +
+    (key === 'codex'
+      ? '读取本机最近更新的 Codex 会话（模型名、剩余配额与剩余 Context 空间）。'
+      : '自动跟随本机用量 JSON（支持自定义格式或 agusage --json 输出）；选择一次，文件更新后自动读取。') +
+    '</p></div><span class="badge">' + modes[mode] + '</span></div>' + contents +
+    '<p>' + escapeHtml(summaryText) + '</p>' +
+    '<p role="status" class="muted">' + escapeHtml(mode === 'local' ? (errors[key] || notices[key] || state[key + 'Time'] || '等待数据') : '') + '</p></section>';
+}
+
+function sourcePage() {
+  return title('管理 Codex 和 Antigravity 的本机数据采集，未知额度显示为 —') +
+    sourceCard('codex') + sourceCard('antigravity') +
+    '<section class="card"><div class="row"><div><h2>从 JSON 文件导入</h2><p class="muted">导入文件中提供的模块，可同时更新 Codex 与 Antigravity。</p></div>' +
+    button('import', importing ? '正在导入…' : '选择文件', false, importing) + '</div><details class="top-space"><summary>查看 JSON 示例</summary>' +
+    '<pre class="log">' + escapeHtml(JSON.stringify({
+      codex:{model:'gpt-6.1-sol · low', context_used:39, five_hour_used:19, weekly_used:18},
+      antigravity:{gemini_5h:96, gemini_weekly:98, gemini_5h_reset:'4h 44m', gemini_weekly_reset:'6d 23h', claude_5h:100, claude_weekly:100},
+      updated_at:'21:02:00'
+    }, null, 2)) + '</pre></details></section>' +
+    '<section class="card"><h2>数据处理方式</h2><p class="muted">Windows 程序先在本地同步两侧数据并渲染成 400 × 300 图像，再单次通过 BLE 发送给 ESP32。账号凭证不写入墨水屏设备。</p></section>';
+}
+
+function displayPage() {
+  return title('最终采用横屏布局，按 400 × 300 原生分辨率预览和导出') +
+    '<section class="card"><div class="row"><h2>屏幕参数</h2><span class="badge good">最终方案</span></div>' +
+    '<div class="two top-space"><div>屏幕尺寸：<b>4.2 英寸</b><p>驱动芯片：<b>SSD1683</b></p><p>分辨率：<b>400 × 300</b></p></div>' +
+    '<div>方向：<b>横屏</b><p>颜色：<b>黑 / 白 / 红</b></p><p>更新：<b>双端同步后变化才刷新</b></p></div></div></section>' +
+    '<section class="card"><div class="row"><h2>最终显示预览</h2><div class="buttons">' +
+    button('source', '编辑数据') + button('png', '导出 PNG', true) + button('device', '发送到设备') + '</div></div>' + preview() + '</section>' +
+    '<section class="card"><div class="row"><h2>三色告警预览</h2><div class="buttons">' +
+    button('simLow', '模拟低额度') + button('simReset', '恢复示例') + '</div></div>' +
+    '<p class="muted">全部指标统一按「剩余比例」显示：Context 剩余 ≤ ' + state.contextLow + '% 或配额剩余 ≤ ' + state.lowThreshold + '% 时以红色高亮提醒。</p></section>';
+}
+
+function settingsPage() {
+  const preset = [30, 60, 300].includes(state.seconds) ? state.seconds : 'custom';
+  return title('刷新策略、本机采样间隔与三色告警规则') +
+    '<form id="prefs"><section class="card"><h2>自动刷新</h2><label class="check"><input type="checkbox" name="auto" ' + (state.auto ? 'checked' : '') + '>开启数据源自动刷新</label>' +
+    '<p class="muted">到点先聚合读取 Codex 与 Antigravity 两侧最新数据，确认内容有变化后再单次同步到墨水屏。</p>' +
+    '<label class="field">刷新间隔<select name="interval" id="interval">' + [[30,'30 秒'],[60,'60 秒'],[300,'5 分钟'],['custom','自定义']].map(([v,t]) => '<option value="' + v + '" ' + (v === preset ? 'selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+    '<div id="customField" ' + (preset === 'custom' ? '' : 'hidden') + '>' + field('自定义秒数（10–3600）', 'seconds', state.seconds, 'number', 'min="10" max="3600" step="1" required ' + (preset === 'custom' ? '' : 'disabled')) + '</div></section>' +
+    '<section class="card"><h2>三色告警规则（按剩余比例）</h2>' +
+    '<label class="field">Context 剩余告警阈值 <output id="contextLowValue">' + state.contextLow + '%</output>' +
+    '<input id="contextLow" name="contextLow" type="range" min="5" max="50" value="' + state.contextLow + '"></label>' +
+    '<label class="field">配额剩余告警阈值（Codex &amp; Antigravity 5H/Weekly） <output id="lowThresholdValue">' + state.lowThreshold + '%</output>' +
+    '<input id="lowThreshold" name="lowThreshold" type="range" min="0" max="100" value="' + state.lowThreshold + '"></label>' +
+    '<p class="muted">任意指标剩余比例低于或等于对应阈值时，在界面与墨水屏上均以红色标注显示。</p></section>' +
+    '<section class="card"><h2>系统行为与夜间免打扰</h2>' +
+    '<label class="check"><input type="checkbox" name="startup" ' + (startupEnabled ? 'checked' : '') + '>随 Windows 开机自启（关闭窗口将最小化到系统托盘）</label>' +
+    '<label class="check"><input type="checkbox" name="quietEnabled" ' + (state.quietEnabled ? 'checked' : '') + '>开启夜间免打扰时段（时段内暂停自动推图，仍可手动推送）</label>' +
+    '<div class="two">' + field('开始时间', 'quietStart', state.quietStart, 'time') + field('结束时间', 'quietEnd', state.quietEnd, 'time') + '</div></section>' +
+    '<div class="buttons"><button class="btn primary">保存设置</button>' +
+    (savedHint ? '<span class="save-toast" id="saveToast">✓ ' + escapeHtml(savedHint) + '</span>' : '') +
+    '</div></form>';
+}
+
+function logsPage() {
+  return title('设备发现、画面发送和数据源操作记录') +
+    '<section class="card"><div class="row"><h2>最近操作</h2><span class="muted">最多保留 200 条</span></div><div class="log" id="events">' +
+    escapeHtml(entries.slice().reverse().join('\n') || '暂无记录') + '</div></section>';
+}
+
+const builders = {home:homePage, device:devicePage, source:sourcePage, display:displayPage, settings:settingsPage, logs:logsPage};
+function updateBadges() {
+  const hb = $('headerBadge'), hw = $('hwBadge');
+  if (hb) {
+    hb.className = 'badge' + (connected ? ' good' : '');
+    hb.textContent = connected
+      ? ('● 已连接墨水屏' + (state.lastSent ? ' · 上次发送 ' + state.lastSent : ''))
+      : (state.lastSent ? '● 未连接 · 上次发送 ' + state.lastSent : '● 墨水屏未连接');
+  }
+  if (hw) {
+    hw.className = 'badge' + (connected ? ' good' : '');
+    hw.textContent = connected ? 'BLE 已连接' : '等待 BLE 配对';
+  }
+}
+function render() {
+  main.innerHTML = builders[page]();
+  main.querySelectorAll('canvas.screen').forEach(drawScreen);
+  document.querySelectorAll('nav button').forEach(b => {
+    b.classList.toggle('active', b.dataset.page === page);
+    if (b.dataset.page === page) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  updateBadges();
+}
+function navigate(next) {
+  if (!(next in builders)) return;
+  page = next; editing = ''; render(); main.scrollTop = 0;
+  if (next === 'settings') host?.postMessage('getStartup');
+}
+function post(request) {
+  if (!host) { report('请在 Windows 桌面程序中执行此操作。'); return false; }
+  try { host.postMessage(request); return true; }
+  catch (e) { report('无法调用 Windows 服务：' + e.message); return false; }
+}
+function readLocal(key, fromBatch=false) {
+  if (pending[key]) return;
+  if (state[key + 'Mode'] !== 'local') { setSource(key, {}, 'local'); persist(); }
+  if (!post(key === 'codex' ? 'readCodex' : 'readAntigravity')) {
+    if (fromBatch) batchPending.delete(key);
+    return;
+  }
+  pending[key] = setTimeout(() => {
+    delete pending[key];
+    errors[key] = '读取超时，将在下次刷新重试。';
+    if (batchPending.has(key)) { batchPending.delete(key); finishBatch(); }
+    else if (page === 'source' && !editing) render();
+  }, 60000);
+  if (!fromBatch && page === 'source' && !editing) render();
+}
+function finishBatch() {
+  clearTimeout(batchTimer);
+  const currentSnap = JSON.stringify({codex: state.codex, antigravity: state.antigravity});
+  const changed = currentSnap !== batchSnapshot;
+  if (changed || !state.updated) {
+    state.updated = state.codexTime || state.antigravityTime || new Date().toISOString();
+    persist();
+    queueSync();
+  }
+  if (!editing && ['source', 'home', 'display'].includes(page)) render();
+}
+function poll() {
+  const localKeys = keys.filter(k => state[k + 'Mode'] === 'local' && !importing && !editing);
+  if (!localKeys.length) return;
+  batchSnapshot = JSON.stringify({codex: state.codex, antigravity: state.antigravity});
+  batchPending = new Set(localKeys);
+  clearTimeout(batchTimer);
+  batchTimer = setTimeout(() => { batchPending.clear(); finishBatch(); }, 5000);
+  for (const key of localKeys) readLocal(key, true);
+}
+function schedule() {
+  clearInterval(timer);
+  if (state.auto) timer = setInterval(poll, state.seconds * 1000);
+}
+function handleUsage(m) {
+  const local = keys.includes(m.source);
+  const inBatch = local && batchPending.has(m.source);
+  if (local) {
+    clearTimeout(pending[m.source]); delete pending[m.source];
+    if (!m.selected && state[m.source + 'Mode'] !== 'local') {
+      if (inBatch) { batchPending.delete(m.source); if (batchPending.size === 0) finishBatch(); }
+      return;
+    }
+  } else importing = false;
+
+  if (m.error) {
+    if (local) {
+      failCounts[m.source] = (failCounts[m.source] || 0) + 1;
+      if (failCounts[m.source] >= 3) {
+        if (!errors[m.source]?.startsWith(m.error)) report(m.error);
+        errors[m.source] = m.error + (state[m.source + 'Time'] ? ' · 保留上次读数 ' + state[m.source + 'Time'] : '');
+      } else {
+        notice(m.source + ' 读取波动（第 ' + failCounts[m.source] + ' 次），保留上次读数。');
+        errors[m.source] = '';
+      }
+    } else {
+      report(m.error);
+    }
+  } else if (!m.cancelled) {
+    let anyChanged = false;
+    for (const key of keys) {
+      if (!m[key] || (local && key !== m.source)) continue;
+      failCounts[key] = 0;
+      const before = JSON.stringify(state[key]);
+      setSource(key, m[key], local ? 'local' : 'file');
+      state[key + 'Time'] = safeText(m.updated_at) || new Date().toLocaleString();
+      errors[key] = '';
+      notices[key] = local ? safeText(m.notice, 160) : '';
+      if (before !== JSON.stringify(state[key])) anyChanged = true;
+    }
+    if (!inBatch && (anyChanged || !state.updated)) {
+      state.updated = safeText(m.updated_at) || new Date().toISOString();
+      queueSync();
+    }
+    persist();
+  }
+
+  if (inBatch) {
+    batchPending.delete(m.source);
+    if (batchPending.size === 0) finishBatch();
+    return;
+  }
+  if (!editing && ['source', 'home', 'display'].includes(page)) render();
+}
+
+host?.addEventListener('message', event => {
+  const m = event.data; if (!m || typeof m !== 'object') return;
+  if (m.type === 'usage') handleUsage(m);
+  if (m.type === 'antigravityAuth') {
+    cloudPending = !!m.loginPending;
+    cloudAuth = {
+      signedIn: !!m.signedIn,
+      loginPending: !!m.loginPending,
+      proxy: String(m.proxy || 'system'),
+      message: String(m.message || '')
+    };
+    if (m.message) report(m.message);
+    if (page === 'source' && !editing) render();
+  }
+  if (m.type === 'traySync') { poll(); report('托盘触发立即同步…'); }
+  if (m.type === 'startup') { startupEnabled = !!m.enabled; if (page === 'settings') render(); }
+  if (m.type === 'bleProgress') {
+    sendProgress = Number(m.percent || 0);
+    sendMessage = '正在通过 BLE 发送… ' + sendProgress + '%';
+    notice(sendMessage);
+    if ($('sendState')) $('sendState').textContent = sendMessage;
+    const btn = main.querySelector('[data-action="sendBle"]');
+    if (btn) btn.textContent = '发送中 ' + sendProgress + '%';
+  }
+  if (m.type === 'ble') {
+    const wasConnected = connected; connecting = false; clearTimeout(connectTimer); connected = !!m.connected;
+    connectionNote = String(m.message || '');
+    if (!m.silent || wasConnected !== connected) report(connectionNote);
+    if (connected && !wasConnected) { lastFrame = ''; queueSync(); }
+    if (page === 'device' || page === 'home') render(); else updateBadges();
+  }
+  if (m.type === 'devices') {
+    scanning = false; clearTimeout(scanTimer);
+    discovery = {
+      candidates: m.candidates || [],
+      ports: Array.isArray(m.ports) ? m.ports : [],
+      bluetooth: Array.isArray(m.bluetooth) ? m.bluetooth : [],
+      error: m.error
+    };
+    report('设备发现完成：串口 ' + discovery.ports.length + ' 个，蓝牙设备 ' + discovery.bluetooth.length + ' 个。' + (m.error ? ' ' + m.error : ''));
+    if (page === 'device') render();
+  }
+  if (m.type === 'screen') {
+    sending = false; clearTimeout(sendTimer);
+    if (typeof m.connected === 'boolean') connected = m.connected;
+    sendMessage = String(m.message || (m.ok ? '画面已发送。' : '画面发送失败。'));
+    if (m.ok) {
+      lastFrame = inFlightFrame;
+      state.lastSent = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+      persist();
+    }
+    report(sendMessage);
+    if (page === 'device' || page === 'home') render(); else updateBadges();
+  }
+});
+
+document.querySelector('nav').addEventListener('click', event => {
+  const b = event.target.closest('[data-page]');
+  if (b) navigate(b.dataset.page);
+});
+
+main.addEventListener('click', event => {
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (!action) return;
+  if (action in builders) navigate(action);
+  else if (action === 'refreshAll') { poll(); report('正在同步双端最新数据…'); }
+  else if (action === 'scan' && !scanning && post('scan')) {
+    scanning = true; discovery = null; render(); log('正在查询 Windows 可见设备。');
+    scanTimer = setTimeout(() => { scanning = false; report('设备发现超时，请重试。'); if (page === 'device') render(); }, 60000);
+  }
+  else if (action === 'pair' && !connecting) {
+    connecting = post('pair ' + event.target.closest('[data-id]').dataset.id);
+    connectionNote = '正在连接墨水屏…';
+    clearTimeout(connectTimer);
+    if (connecting) connectTimer = setTimeout(() => { connecting = false; connectionNote = '连接超时，请重试。'; report(connectionNote); if (page === 'device') render(); }, 20000);
+    render();
+  }
+  else if (action === 'sendBle') sync(true);
+  else if (action === 'chooseAntigravity') post('chooseAntigravity');
+  else if (action === 'cloud-login') { cloudPending = true; post('loginAntigravityCloud'); if (page === 'source') render(); }
+  else if (action === 'cloud-cancel') { cloudPending = false; post('cancelAntigravityCloud'); if (page === 'source') render(); }
+  else if (action === 'cloud-logout') { post('logoutAntigravityCloud'); }
+  else if (action.startsWith('read-')) readLocal(action.slice(5), false);
+  else if (action === 'import' && !importing && post('importUsage')) { importing = true; render(); }
+  else if (action.startsWith('edit-')) { editing = action.slice(5); render(); main.querySelector('#manual input')?.focus(); }
+  else if (action === 'cancelEdit') { editing = ''; render(); }
+  else if (action.startsWith('demo-')) {
+    const key = action.slice(5); delete errors[key];
+    setSource(key, key === 'codex' ? demoCodex : demoAntigravity, 'demo');
+    state.updated = new Date().toISOString(); persist(); queueSync(); schedule();
+    report(key + ' 已切换为示例数据。'); render();
+  }
+  else if (action === 'simLow') {
+    setSource('codex', {...demoCodex, context_rem:12, five_hour_rem:8}, 'demo');
+    setSource('antigravity', {...demoAntigravity, gemini_5h:12, claude_5h:0}, 'demo');
+    state.updated = new Date().toISOString(); persist(); queueSync();
+    report('已切换为低额度红色告警预览。'); render();
+  }
+  else if (action === 'simReset') {
+    setSource('codex', demoCodex, 'demo');
+    setSource('antigravity', demoAntigravity, 'demo');
+    state.updated = new Date().toISOString(); persist(); queueSync();
+    report('已恢复默认示例数据。'); render();
+  }
+  else if (action === 'png') {
+    const a = document.createElement('a'); a.href = currentCanvas().toDataURL('image/png');
+    a.download = 'eink-status-' + new Date().toISOString().slice(0, 10) + '.png';
+    a.click(); report('已请求导出 400 × 300 PNG。');
+  }
+});
+
+main.addEventListener('input', event => {
+  if (event.target.id === 'contextLow') $('contextLowValue').textContent = event.target.value + '%';
+  if (event.target.id === 'lowThreshold') $('lowThresholdValue').textContent = event.target.value + '%';
+});
+
+main.addEventListener('change', event => {
+  if (event.target.id === 'interval') {
+    const custom = event.target.value === 'custom';
+    $('customField').hidden = !custom;
+    $('customField').querySelector('input').disabled = !custom;
+  }
+  if (event.target.name === 'cloudProxyMode') {
+    const urlInput = event.target.form?.elements?.cloudProxyUrl;
+    if (urlInput) urlInput.disabled = event.target.value !== 'custom';
+  }
+});
+
+main.addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.target, data = new FormData(form);
+  if (form.id === 'cloud-network') {
+    const mode = data.get('cloudProxyMode');
+    const url = String(data.get('cloudProxyUrl') || '').trim();
+    post('proxyAntigravityCloud ' + (mode === 'custom' ? url : mode));
+  }
+  if (form.id === 'prefs') {
+    state.auto = data.has('auto');
+    state.seconds = Number(data.get('interval') === 'custom' ? data.get('seconds') : data.get('interval'));
+    state.contextLow = Number(data.get('contextLow'));
+    state.lowThreshold = Number(data.get('lowThreshold'));
+    state.quietEnabled = data.has('quietEnabled');
+    state.quietStart = String(data.get('quietStart') || '23:00');
+    state.quietEnd = String(data.get('quietEnd') || '08:00');
+    startupEnabled = data.has('startup');
+    host?.postMessage('setStartup ' + (startupEnabled ? '1' : '0'));
+    persist(); schedule(); queueSync(); if (state.auto) poll();
+    savedHint = '设置已保存（' + new Date().toLocaleTimeString('zh-CN', {hour12:false}) + '）';
+    clearTimeout(savedTimer);
+    savedTimer = setTimeout(() => { savedHint = ''; if (page === 'settings') render(); }, 4000);
+    report('刷新间隔与剩余告警规则已保存。');
+    render();
+  }
+  if (form.id === 'manual') {
+    const key = form.dataset.key, values = {};
+    for (const input of form.querySelectorAll('input')) {
+      values[input.name] = input.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value.trim();
+    }
+    if (key === 'codex' && values.tasks_done !== null && values.tasks_total !== null && values.tasks_done > values.tasks_total) {
+      const completed = form.elements.tasks_done;
+      completed.setCustomValidity('已完成任务不能大于总数。'); completed.reportValidity(); completed.setCustomValidity(''); return;
+    }
+    setSource(key, values, 'manual'); state.updated = new Date().toISOString(); editing = '';
+    persist(); queueSync(); schedule(); report(key + ' 手动数据已保存。'); render();
+  }
+});
+
+render(); log('桌面管理器 v1.5 已启动。'); schedule();
+if (state.auto) poll();
+host?.postMessage('restoreBle');
+host?.postMessage('getAntigravityCloud');
+setInterval(() => { if (!connecting && !sending && !scanning) host?.postMessage('restoreBle');
+host?.postMessage('getAntigravityCloud'); }, 60000);
+</script>
+</body>
+</html>
+
