@@ -10,12 +10,12 @@ AgentInk 是一款桌面 AI 編程助手用量監視器。Windows 用戶端讀�
 
 ## 下載與使用
 
-在 GitHub Releases 打開 v1.0.0，下載 Windows 用戶端，再按主控型號選一個韌體包。用戶端為 Windows x64 便攜版，整包解壓縮後執行 `EInkMonitorManager.exe`。韌體包包含四個燒錄檔案、Windows 燒錄腳本及對應板型的接線說明。macOS 用戶端尚未發布。
+在 GitHub Releases 打開 [v1.1.0](RELEASE.zh-TW.md)，下載 Windows 用戶端，再按主控型號選一個韌體包。用戶端為 Windows x64 便攜版，整包解壓縮後執行 `EInkMonitorManager.exe`。韌體包包含四個燒錄檔案、Windows 燒錄腳本及對應板型的接線說明。macOS 用戶端尚未發布。
 
 ## 原始碼導航
 
 - [Windows 用戶端](clients/windows/README.zh-TW.md)：C#、WinForms 和 WebView2。在 Windows PowerShell 中進入該目錄執行 `./build.ps1`，輸出在 `release/`。
 - [ESP32-S3 N16R8](firmware/esp32-s3/README.zh-TW.md) 與 [ESP32-C3 MINI V1](firmware/esp32-c3/README.zh-TW.md)：按板型查看接線、原始碼入口和燒錄說明。
-- [BLE 協議](docs/ble-protocol.zh-TW.md) 與 [v1.0.0 下載說明](RELEASE.zh-TW.md)。
+- [BLE 協議](docs/ble-protocol.zh-TW.md) 與 [v1.1.0 下載說明](RELEASE.zh-TW.md)。
 
-v1.0.0 是 AgentInk 的首個統一發行編號。兩款韌體沿用內部 v1.5.2 系列建置，序列埠顯示舊版本標識屬於預期行為。
+ESP32 韌體沿用內部 `v1.5.2` 系列建置（與 `v1.0.0` 相同，無需重新燒錄），序列埠顯示舊版本標識屬於預期行為。

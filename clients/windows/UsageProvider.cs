@@ -3,185 +3,425 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using JsonMap = System.Collections.Generic.Dictionary<string, object>;
 
 internal static class UsageProvider
 {
     private const int MaxSessionBytes = 2 * 1024 * 1024;
+    private const int MaxSessionScanBytes = 8 * 1024 * 1024;
     private const int MaxJsonFileBytes = 64 * 1024;
-    private static readonly Regex Metadata = new Regex(
-        "\\\"type\\\"\\s*:\\s*\\\"(?:turn_context|token_count|task_started|task_complete)\\\"", RegexOptions.CultureInvariant);
+    private const int MaxCandidateFiles = 32;
+
+    private sealed class CodexSessionSnapshot
+    {
+        public JsonMap Codex = EmptyCodex();
+        public string Model;
+        public double? ContextUsed;
+        public int TasksTotal;
+        public int TasksDone;
+        public bool TaskRunning;
+        public double? LastDurationMs;
+        public bool HasUsage;
+        public string SessionTimestamp;
+        public DateTimeOffset? SessionTimeUtc;
+
+        public bool HasRates;
+        public bool IsPrimaryBucket;
+        public double? FiveHourUsed;
+        public double? WeeklyUsed;
+        public string RateTimestamp;
+        public DateTimeOffset? RateTimeUtc;
+        public DateTime FileLastWriteUtc;
+    }
 
     public static string ReadCodexJson()
     {
         string home = Environment.GetEnvironmentVariable("CODEX_HOME");
         if (String.IsNullOrWhiteSpace(home))
             home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
-        return ReadSessions(Path.Combine(home, "sessions"), DateTimeOffset.UtcNow);
+        string sessionsRoot = Path.Combine(home, "sessions");
+        var liveTask = Task.Run(() => CodexCli.ReadJson());
+        string sessionJson = ReadSessions(sessionsRoot, DateTimeOffset.UtcNow);
+        string liveJson = liveTask.Result;
+        return MergeCodex(liveJson, sessionJson);
+    }
+
+    internal static string MergeCodex(string liveCliJson, string sessionJson)
+    {
+        var json = new JavaScriptSerializer();
+        var live = json.DeserializeObject(liveCliJson ?? "") as JsonMap;
+        var session = json.DeserializeObject(sessionJson ?? "") as JsonMap;
+        var liveCodex = Child(live, "codex");
+        var sessionCodex = Child(session, "codex");
+
+        if (liveCodex != null)
+        {
+            var merged = sessionCodex != null ? new JsonMap(sessionCodex) : EmptyCodex();
+            object live5h = Value(liveCodex, "five_hour_used");
+            object liveWeekly = Value(liveCodex, "weekly_used");
+            if (live5h != null) merged["five_hour_used"] = live5h;
+            if (liveWeekly != null) merged["weekly_used"] = liveWeekly;
+
+            string updated = Value(live, "updated_at") as string ?? Value(session, "updated_at") as string;
+            string notice = sessionCodex != null
+                ? "已通过 Codex 官方接口读取实时配额（5H / Weekly）。"
+                : "已通过 Codex 官方接口读取实时配额（暂未找到本机会话上下文）。";
+            return json.Serialize(new
+            {
+                type = "usage",
+                source = "codex",
+                retrieval = "codex_app_server",
+                updated_at = updated,
+                codex = merged,
+                notice = notice
+            });
+        }
+
+        if (sessionCodex != null)
+        {
+            session["retrieval"] = "session_logs";
+            return json.Serialize(session);
+        }
+
+        string sessionErr = Value(session, "error") as string;
+        string liveErr = Value(live, "error") as string;
+        return Failure("codex", !String.IsNullOrEmpty(sessionErr) ? sessionErr : (liveErr ?? "无法读取 Codex 用量数据。"));
     }
 
     internal static string ReadSessions(string root, DateTimeOffset now)
     {
         try
         {
-            var candidates = new List<FileInfo>();
-            if (Directory.Exists(root))
-                foreach (string year in DateFolders(root, 4))
-                    foreach (string month in DateFolders(year, 2))
-                        foreach (string day in DateFolders(month, 2))
-                            foreach (var file in new DirectoryInfo(day).EnumerateFiles("rollout-*.jsonl"))
-                                if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
-                                {
-                                    candidates.Add(file);
-                                    candidates.Sort((a,b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
-                                    if (candidates.Count > 16) candidates.RemoveAt(16);
-                                }
+            var candidates = CollectCandidateFiles(root);
+            var snapshots = new List<CodexSessionSnapshot>();
             foreach (var candidate in candidates)
             {
                 try
                 {
-                    string result = ReadSession(candidate, now);
-                    if (result != null) return result;
+                    var snap = ParseSessionFile(candidate, now);
+                    if (snap != null && snap.HasUsage) snapshots.Add(snap);
                 }
                 catch (IOException) { continue; }
             }
-            return Failure("codex", "最近 16 个本机会话里没有可读取的用量记录。请先在 Codex 完成一次请求。");
+
+            if (snapshots.Count == 0)
+                return Failure("codex", "最近 " + MaxCandidateFiles + " 个本机会话里没有可读取的用量记录。请先在 Codex 完成一次请求。");
+
+            // Session state (model / context / tasks) comes from the most recently updated active session.
+            CodexSessionSnapshot activeSession = snapshots[0];
+
+            // Account rate limits (5H / Weekly) are shared globally across sessions: pick the newest valid event by timestamp.
+            CodexSessionSnapshot latestRates = null;
+            foreach (var snap in snapshots)
+            {
+                if (!snap.HasRates) continue;
+                if (latestRates == null) { latestRates = snap; continue; }
+                DateTimeOffset snapTime = snap.RateTimeUtc ?? new DateTimeOffset(snap.FileLastWriteUtc, TimeSpan.Zero);
+                DateTimeOffset bestTime = latestRates.RateTimeUtc ?? new DateTimeOffset(latestRates.FileLastWriteUtc, TimeSpan.Zero);
+                int cmp = snapTime.CompareTo(bestTime);
+                if (cmp > 0 || (cmp == 0 && snap.IsPrimaryBucket && !latestRates.IsPrimaryBucket))
+                    latestRates = snap;
+                else if (!latestRates.IsPrimaryBucket && snap.IsPrimaryBucket && (bestTime - snapTime).TotalMinutes <= 5)
+                    latestRates = snap;
+            }
+
+            var codex = EmptyCodex();
+            codex["model"] = activeSession.Model;
+            codex["context_used"] = activeSession.ContextUsed.HasValue ? (object)activeSession.ContextUsed.Value : null;
+            if (activeSession.TasksTotal > 0)
+            {
+                codex["tasks_done"] = activeSession.TasksDone;
+                codex["tasks_total"] = activeSession.TasksTotal;
+                codex["task_note"] = activeSession.TaskRunning ? "Running..." : FormatDuration(activeSession.LastDurationMs);
+            }
+
+            if (latestRates != null)
+            {
+                codex["five_hour_used"] = latestRates.FiveHourUsed.HasValue ? (object)latestRates.FiveHourUsed.Value : null;
+                codex["weekly_used"] = latestRates.WeeklyUsed.HasValue ? (object)latestRates.WeeklyUsed.Value : null;
+            }
+
+            string updatedAt = activeSession.SessionTimestamp;
+            if (latestRates != null && !String.IsNullOrEmpty(latestRates.RateTimestamp))
+            {
+                DateTimeOffset sTime = activeSession.SessionTimeUtc ?? DateTimeOffset.MinValue;
+                DateTimeOffset rTime = latestRates.RateTimeUtc ?? DateTimeOffset.MinValue;
+                if (rTime >= sTime || String.IsNullOrEmpty(updatedAt)) updatedAt = latestRates.RateTimestamp;
+            }
+
+            return new JavaScriptSerializer().Serialize(new { type = "usage", source = "codex", updated_at = updatedAt, codex = codex });
         }
         catch (IOException) { return Failure("codex", "无法读取本机 Codex 日志。"); }
         catch (UnauthorizedAccessException) { return Failure("codex", "当前 Windows 用户没有读取 Codex 日志的权限。"); }
     }
 
-    private static string ReadSession(FileInfo latest, DateTimeOffset now)
+    private static List<FileInfo> CollectCandidateFiles(string root)
     {
-            var codex = EmptyCodex();
-            string timestamp = null;
-            bool foundUsage = false;
-            int tasksTotal = 0, tasksDone = 0;
-            bool taskRunning = false;
-            double? lastDurationMs = null;
-            var json = new JavaScriptSerializer();
-            using (var stream = new FileStream(latest.FullName, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete))
+        var candidates = new List<FileInfo>();
+        if (Directory.Exists(root))
+        {
+            foreach (string year in DateFolders(root, 4))
+                foreach (string month in DateFolders(year, 2))
+                    foreach (string day in DateFolders(month, 2))
+                        AddRolloutsFromDir(new DirectoryInfo(day), candidates);
+            AddRolloutsFromDir(new DirectoryInfo(root), candidates);
+        }
+
+        string parent = Path.GetDirectoryName(root);
+        if (!String.IsNullOrEmpty(parent))
+        {
+            string archived = Path.Combine(parent, "archived_sessions");
+            if (Directory.Exists(archived)) AddRolloutsFromDir(new DirectoryInfo(archived), candidates);
+        }
+
+        candidates.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+        if (candidates.Count > MaxCandidateFiles)
+            candidates.RemoveRange(MaxCandidateFiles, candidates.Count - MaxCandidateFiles);
+        return candidates;
+    }
+
+    private static void AddRolloutsFromDir(DirectoryInfo dir, List<FileInfo> candidates)
+    {
+        try
+        {
+            foreach (var file in dir.EnumerateFiles("rollout-*.jsonl"))
+                if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
+                    candidates.Add(file);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static CodexSessionSnapshot ParseSessionFile(FileInfo file, DateTimeOffset now)
+    {
+        var snap = new CodexSessionSnapshot { FileLastWriteUtc = file.LastWriteTimeUtc };
+        var json = new JavaScriptSerializer { MaxJsonLength = MaxSessionBytes };
+        double nowSec = (now.UtcDateTime - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+
+        using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            long length = stream.Length;
+            if (length == 0) return null;
+
+            // Scan backward in 2 MB windows (up to 8 MB) until we find usage data.
+            long windowEnd = length;
+            for (int chunkIdx = 0; chunkIdx < 4 && windowEnd > 0; chunkIdx++)
             {
-                long start = Math.Max(0, stream.Length - MaxSessionBytes);
-                stream.Position = start;
-                byte[] tail = new byte[Math.Min(stream.Length - start, MaxSessionBytes)];
-                int count = ReadFully(stream, tail);
-                using (var lines = new StringReader(Encoding.UTF8.GetString(tail, 0, count)))
+                long windowStart = Math.Max(0, windowEnd - MaxSessionBytes);
+                int chunkLen = (int)(windowEnd - windowStart);
+                stream.Position = windowStart;
+                byte[] buf = new byte[chunkLen];
+                int count = ReadFully(stream, buf);
+                var chunkSnap = ParseSessionChunk(Encoding.UTF8.GetString(buf, 0, count), windowStart > 0, json, nowSec);
+
+                if (chunkSnap.Model != null && snap.Model == null) snap.Model = chunkSnap.Model;
+                if (chunkSnap.ContextUsed.HasValue && !snap.ContextUsed.HasValue) snap.ContextUsed = chunkSnap.ContextUsed;
+                if (chunkSnap.TasksTotal > 0 && snap.TasksTotal == 0)
                 {
-                    if (start > 0) lines.ReadLine();
+                    snap.TasksTotal = chunkSnap.TasksTotal;
+                    snap.TasksDone = chunkSnap.TasksDone;
+                    snap.TaskRunning = chunkSnap.TaskRunning;
+                    snap.LastDurationMs = chunkSnap.LastDurationMs;
+                }
+                if (chunkSnap.HasRates && !snap.HasRates)
+                {
+                    snap.HasRates = true;
+                    snap.IsPrimaryBucket = chunkSnap.IsPrimaryBucket;
+                    snap.FiveHourUsed = chunkSnap.FiveHourUsed;
+                    snap.WeeklyUsed = chunkSnap.WeeklyUsed;
+                    snap.RateTimestamp = chunkSnap.RateTimestamp;
+                    snap.RateTimeUtc = chunkSnap.RateTimeUtc;
+                }
+                if (chunkSnap.HasUsage)
+                {
+                    snap.HasUsage = true;
+                    if (String.IsNullOrEmpty(snap.SessionTimestamp))
+                    {
+                        snap.SessionTimestamp = chunkSnap.SessionTimestamp;
+                        snap.SessionTimeUtc = chunkSnap.SessionTimeUtc;
+                    }
+                    break;
+                }
+                windowEnd = windowStart;
+            }
+
+            if (snap.HasUsage && snap.Model == null && length > MaxSessionBytes)
+            {
+                stream.Position = 0;
+                byte[] head = new byte[(int)Math.Min(length, 64 * 1024)];
+                int headCount = ReadFully(stream, head);
+                using (var lines = new StringReader(Encoding.UTF8.GetString(head, 0, headCount)))
+                {
                     string line;
                     while ((line = lines.ReadLine()) != null)
                     {
-                        if (line.Length > 512 * 1024) continue;
-                        // Check the event envelope before decoding any JSON payload.
-                        string prefix = line.Substring(0, Math.Min(line.Length, 512));
-                        if (!Metadata.IsMatch(prefix)) continue;
-                        JsonMap evt;
-                        try { evt = json.DeserializeObject(line) as JsonMap; }
-                        catch (ArgumentException) { continue; }
-                        catch (InvalidOperationException) { continue; }
-                        var payload = Child(evt, "payload");
-                        string type = Value(evt, "type") as string;
-                        if (type == "turn_context")
+                        if (line.Length > MaxSessionBytes || !line.Contains("\"turn_context\"")) continue;
+                        try
                         {
+                            var evt = json.DeserializeObject(line) as JsonMap;
+                            if ((Value(evt, "type") as string) != "turn_context") continue;
+                            var payload = Child(evt, "payload");
                             string model = ShortText(Value(payload, "model"), 80);
                             string effort = ShortText(Value(payload, "effort"), 24);
-                            if (model != null)
-                                codex["model"] = effort != null ? (model + " · " + effort) : model;
-                            continue;
+                            if (model != null) snap.Model = effort != null ? (model + " · " + effort) : model;
                         }
-                        if (type != "event_msg") continue;
-                        string ptype = Value(payload, "type") as string;
-                        if (ptype == "task_started")
-                        {
-                            tasksTotal++;
-                            taskRunning = true;
-                            continue;
-                        }
-                        if (ptype == "task_complete")
-                        {
-                            tasksDone++;
-                            taskRunning = false;
-                            double? dur = Number(Value(payload, "duration_ms"));
-                            if (dur.HasValue) lastDurationMs = dur.Value;
-                            continue;
-                        }
-                        if (ptype != "token_count")
-                            continue;
+                        catch (ArgumentException) { continue; }
+                        catch (InvalidOperationException) { continue; }
+                    }
+                }
+            }
+        }
+        return snap.HasUsage ? snap : null;
+    }
 
-                        var info = Child(payload, "info");
-                        var rates = Child(payload, "rate_limits");
-                        string id = Value(rates, "limit_id") as string;
-                        bool accountRates = rates != null && (String.IsNullOrEmpty(id) || id == "codex");
-                        if (info == null && !accountRates) continue;
-                        if (info != null)
-                        {
-                            double? used = Number(Value(Child(info, "last_token_usage"), "total_tokens"));
-                            double? capacity = Number(Value(info, "model_context_window"));
-                            codex["context_used"] = used >= 0 && capacity > 0
-                                ? (object)Math.Min(100, Math.Round(100 * used.Value / capacity.Value, 1)) : null;
-                        }
-                        if (accountRates)
-                        {
-                            codex["five_hour_used"] = null;
-                            codex["weekly_used"] = null;
-                            foreach (string key in new[] { "primary", "secondary" })
-                            {
-                                var window = Child(rates, key);
-                                var minutes = Number(Value(window, "window_minutes"));
-                                string field = minutes == 300 ? "five_hour_used" :
-                                    minutes == 10080 ? "weekly_used" : null;
-                                if (field == null) continue;
-                                double? reset = Number(Value(window, "resets_at"));
-                                bool expired = reset.HasValue && reset.Value <=
-                                    (now.UtcDateTime - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-                                codex[field] = expired ? (object)0.0 : Percent(Value(window, "used_percent"));
-                            }
-                        }
-                        foundUsage = true;
-                        timestamp = ShortText(Value(evt, "timestamp"), 64);
-                    }
-                }
-                if (start > 0 && codex["model"] == null)
-                {
-                    stream.Position = 0;
-                    byte[] head = new byte[(int)Math.Min(start, 64 * 1024)];
-                    int headCount = ReadFully(stream, head);
-                    using (var lines = new StringReader(Encoding.UTF8.GetString(head, 0, headCount)))
-                    {
-                        string line;
-                        while ((line = lines.ReadLine()) != null)
-                        {
-                            if (line.Length > 512 * 1024) continue;
-                            if (!line.Contains("\"turn_context\"")) continue;
-                            try
-                            {
-                                var evt = json.DeserializeObject(line) as JsonMap;
-                                if ((Value(evt, "type") as string) != "turn_context") continue;
-                                var payload = Child(evt, "payload");
-                                string model = ShortText(Value(payload, "model"), 80);
-                                string effort = ShortText(Value(payload, "effort"), 24);
-                                if (model != null)
-                                    codex["model"] = effort != null ? (model + " · " + effort) : model;
-                            }
-                            catch (ArgumentException) { continue; }
-                            catch (InvalidOperationException) { continue; }
-                        }
-                    }
-                }
-            }
-            if (!foundUsage)
-                return null;
-            if (tasksTotal > 0)
+    private static CodexSessionSnapshot ParseSessionChunk(string text, bool skipFirstPartialLine, JavaScriptSerializer json, double nowSec)
+    {
+        var snap = new CodexSessionSnapshot();
+        using (var lines = new StringReader(text))
+        {
+            if (skipFirstPartialLine) lines.ReadLine();
+            string line;
+            while ((line = lines.ReadLine()) != null)
             {
-                codex["tasks_done"] = tasksDone;
-                codex["tasks_total"] = tasksTotal;
-                codex["task_note"] = taskRunning ? "Running..." : FormatDuration(lastDurationMs);
+                if (line.Length == 0 || line.Length > MaxSessionBytes) continue;
+                // Check full line for known event tokens without truncating long headers/payloads.
+                if (!line.Contains("\"turn_context\"") && !line.Contains("\"token_count\"") &&
+                    !line.Contains("\"task_started\"") && !line.Contains("\"task_complete\""))
+                    continue;
+
+                JsonMap evt;
+                try { evt = json.DeserializeObject(line) as JsonMap; }
+                catch (ArgumentException) { continue; }
+                catch (InvalidOperationException) { continue; }
+                if (evt == null) continue;
+
+                var payload = Child(evt, "payload");
+                string type = Value(evt, "type") as string;
+                if (type == "turn_context")
+                {
+                    string model = ShortText(Value(payload, "model"), 80);
+                    string effort = ShortText(Value(payload, "effort"), 24);
+                    if (model != null)
+                        snap.Model = effort != null ? (model + " · " + effort) : model;
+                    continue;
+                }
+                if (type != "event_msg") continue;
+                string ptype = Value(payload, "type") as string;
+                if (ptype == "task_started")
+                {
+                    snap.TasksTotal++;
+                    snap.TaskRunning = true;
+                    continue;
+                }
+                if (ptype == "task_complete")
+                {
+                    snap.TasksDone++;
+                    snap.TaskRunning = false;
+                    double? dur = Number(Value(payload, "duration_ms"));
+                    if (dur.HasValue) snap.LastDurationMs = dur.Value;
+                    continue;
+                }
+                if (ptype != "token_count") continue;
+
+                var info = Child(payload, "info");
+                var rates = Child(payload, "rate_limits");
+                if (info == null && rates == null) continue;
+
+                string evtTs = ShortText(Value(evt, "timestamp"), 64);
+                DateTimeOffset? parsedTs = ParseTimestamp(evtTs);
+
+                if (info != null)
+                {
+                    double? used = Number(Value(Child(info, "last_token_usage"), "total_tokens"));
+                    double? capacity = Number(Value(info, "model_context_window"));
+                    if (used >= 0 && capacity > 0)
+                        snap.ContextUsed = Math.Min(100, Math.Round(100 * used.Value / capacity.Value, 1));
+                }
+
+                if (rates != null)
+                {
+                    string id = Value(rates, "limit_id") as string;
+                    bool isPrimaryBucket = String.IsNullOrEmpty(id) || String.Equals(id, "codex", StringComparison.OrdinalIgnoreCase);
+                    if (isPrimaryBucket || !snap.IsPrimaryBucket)
+                    {
+                        double? fiveH = null, weekly = null;
+                        ExtractSessionRateWindows(rates, nowSec, out fiveH, out weekly);
+                        if (fiveH.HasValue || weekly.HasValue)
+                        {
+                            if (isPrimaryBucket && !snap.IsPrimaryBucket)
+                            {
+                                snap.FiveHourUsed = null;
+                                snap.WeeklyUsed = null;
+                            }
+                            if (fiveH.HasValue) snap.FiveHourUsed = fiveH.Value;
+                            if (weekly.HasValue) snap.WeeklyUsed = weekly.Value;
+                            snap.HasRates = true;
+                            snap.IsPrimaryBucket = isPrimaryBucket;
+                            if (evtTs != null) snap.RateTimestamp = evtTs;
+                            if (parsedTs.HasValue) snap.RateTimeUtc = parsedTs;
+                        }
+                    }
+                }
+
+                snap.HasUsage = true;
+                if (evtTs != null) snap.SessionTimestamp = evtTs;
+                if (parsedTs.HasValue) snap.SessionTimeUtc = parsedTs;
             }
-            return json.Serialize(new { type = "usage", source = "codex", updated_at = timestamp, codex = codex });
+        }
+        return snap;
+    }
+
+    private static void ExtractSessionRateWindows(JsonMap rates, double nowSec, out double? fiveHour, out double? weekly)
+    {
+        fiveHour = null;
+        weekly = null;
+        var primary = Child(rates, "primary");
+        var secondary = Child(rates, "secondary");
+
+        foreach (var w in new[] { primary, secondary })
+        {
+            if (w == null) continue;
+            double? minutes = Number(Value(w, "window_minutes")) ?? Number(Value(w, "windowDurationMins"));
+            double? pct = Number(Percent(Value(w, "used_percent") ?? Value(w, "usedPercent")));
+            if (!pct.HasValue) continue;
+            double? reset = Number(Value(w, "resets_at")) ?? Number(Value(w, "resetsAt"));
+            if (reset.HasValue && reset.Value > 100000000000.0) reset = reset.Value / 1000.0;
+            bool expired = reset.HasValue && reset.Value <= nowSec;
+            double val = expired ? 0.0 : pct.Value;
+
+            if (minutes == 300) fiveHour = val;
+            else if (minutes == 10080) weekly = val;
+        }
+
+        if (!fiveHour.HasValue && !weekly.HasValue && primary != null && secondary != null)
+        {
+            double? pMins = Number(Value(primary, "window_minutes")) ?? Number(Value(primary, "windowDurationMins"));
+            double? sMins = Number(Value(secondary, "window_minutes")) ?? Number(Value(secondary, "windowDurationMins"));
+            double? pPct = Number(Percent(Value(primary, "used_percent") ?? Value(primary, "usedPercent")));
+            double? sPct = Number(Percent(Value(secondary, "used_percent") ?? Value(secondary, "usedPercent")));
+            if (pPct.HasValue && sPct.HasValue && pMins.HasValue && sMins.HasValue && pMins.Value != sMins.Value)
+            {
+                double? pReset = Number(Value(primary, "resets_at")) ?? Number(Value(primary, "resetsAt"));
+                double? sReset = Number(Value(secondary, "resets_at")) ?? Number(Value(secondary, "resetsAt"));
+                if (pReset.HasValue && pReset.Value > 100000000000.0) pReset = pReset.Value / 1000.0;
+                if (sReset.HasValue && sReset.Value > 100000000000.0) sReset = sReset.Value / 1000.0;
+                double pVal = (pReset.HasValue && pReset.Value <= nowSec) ? 0.0 : pPct.Value;
+                double sVal = (sReset.HasValue && sReset.Value <= nowSec) ? 0.0 : sPct.Value;
+                if (pMins.Value < sMins.Value) { fiveHour = pVal; weekly = sVal; }
+                else { weekly = pVal; fiveHour = sVal; }
+            }
+        }
+    }
+
+    private static DateTimeOffset? ParseTimestamp(string raw)
+    {
+        if (String.IsNullOrEmpty(raw)) return null;
+        DateTimeOffset dt;
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dt))
+            return dt;
+        return null;
     }
 
     private static string CursorSelectionPath()
