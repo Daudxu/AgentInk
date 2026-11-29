@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run unit smoke tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fw = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
+          $testExe = Join-Path $env:RUNNER_TEMP 'UsageProviderSmoke.exe'
+          & (Join-Path $fw 'csc.exe') /nologo /platform:x64 /codepage:65001 "/out:$testExe" `
+            /reference:System.Web.Extensions.dll `
+            clients/windows/tests/UsageProviderSmoke.cs `
+            clients/windows/UsageProvider.cs `
+            clients/windows/CodexCli.cs `
+            clients/windows/AntigravityCli.cs `
+            clients/windows/AntigravityCloud.cs `
+            clients/windows/AntigravityProvider.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
+          & $testExe
+          if ($LASTEXITCODE -ne 0) { throw 'UsageProviderSmoke tests failed.' }
+
+      - name: Build Windows x64 client
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location clients/windows
+          try {
+            .\build.ps1
+          } finally {
+            Pop-Location
+          }
+
+      - name: Package Windows x64 archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.meta.outputs.tag }}'
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          $zipPath = Join-Path (Resolve-Path release-assets) "AgentInk-$tag-windows-x64.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path clients/windows/release).Path, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: release-assets/AgentInk-*-windows-x64.zip
+
+  build-firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - board: esp32-s3
+            fqbn: esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi
+          - board: esp32-c3
+            fqbn: esp32:esp32:esp32c3:CDCOnBoot=cdc
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and display libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "GxEPD2" "Adafruit GFX Library"
+
+      - name: Compile ${{ matrix.board }} firmware
+        run: |
+          mkdir -p "build/${{ matrix.board }}"
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" --output-dir "build/${{ matrix.board }}" "firmware/${{ matrix.board }}/ble_receiver"
+
+      - name: Package ${{ matrix.board }} firmware archive
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          BOARD="${{ matrix.board }}"
+          STAGE="stage/$BOARD"
+          mkdir -p "$STAGE/bin" release-assets
+          cp "build/$BOARD/ble_receiver.ino.bin" "$STAGE/bin/"
+          cp "build/$BOARD/ble_receiver.ino.bootloader.bin" "$STAGE/bin/"
+          cp "build/$BOARD/ble_receiver.ino.partitions.bin" "$STAGE/bin/"
+          BOOT_APP0=$(find "$HOME/.arduino15/packages/esp32" -name "boot_app0.bin" | head -n 1)
+          if [ -z "$BOOT_APP0" ]; then
+            echo "boot_app0.bin not found" >&2
+            exit 1
+          fi
+          cp "$BOOT_APP0" "$STAGE/bin/"
+          cp "firmware/$BOARD/Flash-BLE.cmd" "$STAGE/"
+          cp "firmware/$BOARD/Flash-BLE.ps1" "$STAGE/"
+          cp firmware/$BOARD/README*.md "$STAGE/"
+          (cd "$STAGE" && zip -r "../../release-assets/AgentInk-$TAG-firmware-$BOARD.zip" .)
+
+      - name: Upload ${{ matrix.board }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.board }}
+          path: release-assets/AgentInk-*-firmware-${{ matrix.board }}.zip
+
+  release:
+    needs: [build-windows, build-firmware]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          cp RELEASE.md release-notes.md
+          {
+            echo ""
+            echo "## CI Build Checksums (\`$TAG\`)"
+            echo ""
+            echo '```text'
+            (cd release-assets && sha256sum AgentInk-*.zip)
+            echo '```'
+          } >> release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.zip --clobber
+            gh release edit "$TAG" --title "AgentInk $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/*.zip --title "AgentInk $TAG" --notes-file release-notes.md
+          fi
