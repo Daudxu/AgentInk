@@ -34,14 +34,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $fw = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
           $testExe = Join-Path $env:RUNNER_TEMP 'UsageProviderSmoke.exe'
-          & (Join-Path $fw 'csc.exe') /nologo /platform:x64 /codepage:65001 "/out:$testExe" `
-            /reference:System.Web.Extensions.dll `
-            clients/windows/tests/UsageProviderSmoke.cs `
-            clients/windows/UsageProvider.cs `
-            clients/windows/CodexCli.cs `
-            clients/windows/AntigravityCli.cs `
-            clients/windows/AntigravityCloud.cs `
-            clients/windows/AntigravityProvider.cs
+          $sources = @(
+            'clients\windows\tests\UsageProviderSmoke.cs',
+            'clients\windows\UsageProvider.cs',
+            'clients\windows\CodexCli.cs',
+            'clients\windows\AntigravityCli.cs',
+            'clients\windows\AntigravityCloud.cs',
+            'clients\windows\AntigravityProvider.cs'
+          ) | ForEach-Object { (Resolve-Path $_).Path }
+          & (Join-Path $fw 'csc.exe') /nologo /platform:x64 /codepage:65001 "/out:$testExe" /reference:System.Web.Extensions.dll $sources
           if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
           & $testExe
           if ($LASTEXITCODE -ne 0) { throw 'UsageProviderSmoke tests failed.' }
@@ -103,7 +104,9 @@ jobs:
           arduino-cli config init --overwrite
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32
+          CORE_VER=$(arduino-cli core search esp32:esp32 --format json | python3 -c "import json,sys; d=json.load(sys.stdin); p=[x for x in d.get('platforms',[]) if x.get('id')=='esp32:esp32']; rels=list((p[0].get('releases') or {}).keys()) if p else []; v3=[r for r in rels if r.startswith('3.')]; print(sorted(v3, key=lambda s: [int(n) for n in s.split('.') if n.isdigit()])[-1])")
+          echo "Installing esp32:esp32@$CORE_VER"
+          arduino-cli core install "esp32:esp32@$CORE_VER"
           arduino-cli lib install "GxEPD2" "Adafruit GFX Library"
 
       - name: Compile ${{ matrix.board }} firmware
