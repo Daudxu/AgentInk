@@ -141,7 +141,8 @@ jobs:
           path: release-assets/AgentInk-*-firmware-${{ matrix.board }}.zip
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -176,6 +177,7 @@ jobs:
 
   release:
     needs: [build-windows, build-firmware, build-macos]
+    if: ${{ always() && needs.build-windows.result == 'success' && needs.build-firmware.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -202,13 +204,15 @@ jobs:
             echo "## CI Build Checksums (\`$TAG\`)"
             echo ""
             echo '```text'
-            (cd release-assets && sha256sum AgentInk-*.zip AgentInk-*.dmg)
+            (cd release-assets && shopt -s nullglob && sha256sum AgentInk-*.zip AgentInk-*.dmg)
             echo '```'
           } >> release-notes.md
 
+          shopt -s nullglob
+          ASSETS=(release-assets/*.zip release-assets/*.dmg)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/*.zip release-assets/*.dmg --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --title "AgentInk $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release-assets/*.zip release-assets/*.dmg --title "AgentInk $TAG" --notes-file release-notes.md
+            gh release create "$TAG" "${ASSETS[@]}" --title "AgentInk $TAG" --notes-file release-notes.md
           fi
