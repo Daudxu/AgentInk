@@ -33,7 +33,18 @@ SAVED_BLE_FILE = APP_SUPPORT / "ble-device.txt"
 SAVED_AG_FILE = APP_SUPPORT / "antigravity-file.txt"
 
 ROOT_DIR = Path(__file__).resolve().parent
-UI_HTML_PATH = ROOT_DIR.parent / "windows" / "ui.html"
+
+
+def _find_ui_html() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "ui.html"
+        if bundled.is_file():
+            return bundled
+    return ROOT_DIR.parent / "windows" / "ui.html"
+
+
+UI_HTML_PATH = _find_ui_html()
 
 WEBVIEW_SHIM = """
 <script>
