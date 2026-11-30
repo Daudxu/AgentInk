@@ -16,6 +16,7 @@ size_t received;
 bool receiving;
 std::atomic<uint8_t> status{0};
 std::atomic<uint32_t> windowEnd{0};
+BLEServer* bleServer = nullptr;
 
 
 GxEPD2_3C<GxEPD2_420c_GDEY042Z98, 32> display(GxEPD2_420c_GDEY042Z98(7, 3, 4, 1));
@@ -70,9 +71,9 @@ void setup() {
   display.epd2.selectFastFullUpdate(false);
 
   BLEDevice::init("EInkMonitor");
-  auto server = BLEDevice::createServer();
-  server->setCallbacks(new Connections());
-  auto service = server->createService(serviceId);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new Connections());
+  auto service = bleServer->createService(serviceId);
   auto c = service->createCharacteristic(
       frameId,
       BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_READ);
@@ -83,7 +84,7 @@ void setup() {
   adv->addServiceUUID(serviceId);
   adv->setScanResponse(true);
   adv->start();
-  Serial.println("EInkMonitor BLE v1.5.2-c3 ready. Hold BOOT 5s to advertise.");
+  Serial.println("EInkMonitor BLE v1.5.2-c3 ready. Advertising; hold BOOT 1.5s to reset BLE.");
 }
 
 void loop() {
@@ -99,13 +100,18 @@ void loop() {
     triggered = false;
   } else if (!pressed) {
     pressed = now ? now : 1;
-  } else if (!triggered && now - pressed >= 5000) {
+  } else if (!triggered && now - pressed >= 1500) {
+    if (bleServer && bleServer->getConnectedCount() > 0) {
+      bleServer->disconnect(bleServer->getConnId());
+    }
+    receiving = false;
+    status = 0;
     windowEnd = now + 120000;
 
     BLEDevice::startAdvertising();
     triggered = true;
 
-    Serial.println("Pairing mode started (120s).");
+    Serial.println("BLE reset: disconnected old client and started advertising (120s).");
   }
 
   if (windowEnd && int32_t(windowEnd.load() - now) <= 0) windowEnd = 0;

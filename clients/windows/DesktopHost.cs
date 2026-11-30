@@ -162,6 +162,10 @@ internal sealed class ManagerWindow : Form
                 bool active = await ble.Restore();
                 response = json.Serialize(new {type="ble",ok=active,connected=active,silent=true,message=active?"已连接已配对的墨水屏。":"等待蓝牙墨水屏。"});
             }
+            else if (message == "resetBle") {
+                await ble.Reset();
+                response = json.Serialize(new {type="ble", ok=true, connected=false, message="已断开并清除本地蓝牙缓存，请重新扫描。"});
+            }
             else if (message.StartsWith("pair ", StringComparison.Ordinal)) {
                 await ble.Pair(message.Substring(5));
                 response = json.Serialize(new {type="ble", ok=true, connected=ble.Connected, message="设备已配对并连接"});
@@ -233,6 +237,7 @@ internal static class DeviceDiscovery
         string error = null;
         try
         {
+            var found = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
             Windows.Foundation.TypedEventHandler<BluetoothLEAdvertisementWatcher, BluetoothLEAdvertisementReceivedEventArgs> handler = (s, e) =>
             {
@@ -241,13 +246,15 @@ internal static class DeviceDiscovery
                 if (!String.IsNullOrWhiteSpace(name))
                 {
                     lock (names) names[e.BluetoothAddress] = name;
+                    if (name.StartsWith("EInkMonitor", StringComparison.OrdinalIgnoreCase)) found.TrySetResult(true);
                 }
             };
             watcher.Received += handler;
             try
             {
                 watcher.Start();
-                await Task.Delay(6000).ConfigureAwait(false);
+                if (await Task.WhenAny(found.Task, Task.Delay(6000)).ConfigureAwait(false) == found.Task)
+                    await Task.Delay(300).ConfigureAwait(false);
                 if (watcher.Status == BluetoothLEAdvertisementWatcherStatus.Aborted)
                     error = "Windows 无法完成蓝牙扫描，请检查蓝牙开关与权限。";
             }

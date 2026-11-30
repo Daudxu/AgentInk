@@ -370,8 +370,11 @@ function devicePage() {
   const list = candidates.map(d => '<p>' + escapeHtml(d.name) + ' <button class="btn" data-action="pair" data-id="' + escapeHtml(d.id) + '" ' + (connecting ? 'disabled' : '') + '>配对并连接</button></p>').join('');
   return title('通过 BLE 搜索、连接和管理墨水屏') +
     '<section class="card"><div class="row"><h2>蓝牙设备搜索</h2><span class="badge ' + (connected ? 'good' : '') + '">' + (connected ? '已连接' : '等待配对') + '</span></div>' +
-    '<p class="muted" style="margin-top:8px">给开发板上电，长按 BOOT 5 秒至蓝灯闪烁，再点击开始扫描。</p>' +
-    button('scan', scanning ? '搜索中…' : '开始扫描', true, scanning || connecting) + list +
+    '<p class="muted" style="margin-top:8px">开发板上电或按 RST 后即会自动广播（若已连其他设备可长按 BOOT 1.5 秒强制重置），再点击开始扫描。</p>' +
+    '<div class="buttons">' +
+    button('scan', scanning ? '搜索中…' : '开始扫描', true, scanning || connecting) +
+    button('resetBle', '断开并重置连接', false, scanning || connecting) +
+    '</div>' + list +
     '<p class="notice">' + escapeHtml(connectionNote || discovery?.error || (discovery && !list ? '未发现兼容的墨水屏，请确认 BLE 固件和 BOOT 配对状态。' : '等待配对')) + '</p></section>' +
     '<section class="card"><h2>画面同步</h2><p class="muted">连接后自动发送当前画面，数据变化时单次同步。</p>' +
     button('sendBle', sending ? ('发送中 ' + sendProgress + '%') : '发送当前画面', true, !connected || sending) +
@@ -709,6 +712,9 @@ main.addEventListener('click', event => {
   else if (action === 'scan' && !scanning && post('scan')) {
     scanning = true; discovery = null; render(); log('正在查询 Windows 可见设备。');
     scanTimer = setTimeout(() => { scanning = false; report('设备发现超时，请重试。'); if (page === 'device') render(); }, 60000);
+  }
+  else if (action === 'resetBle' && !connecting && !scanning && post('resetBle')) {
+    discovery = null; connectionNote = '正在断开并清除本地蓝牙缓存…'; render();
   }
   else if (action === 'pair' && !connecting) {
     connecting = post('pair ' + event.target.closest('[data-id]').dataset.id);
