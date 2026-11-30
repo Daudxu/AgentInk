@@ -96,6 +96,17 @@ internal sealed class BleDisplay
         finally { gate.Release(); }
     }
 
+    internal async Task Reset()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            Close();
+            if (File.Exists(saved)) File.Delete(saved);
+        }
+        finally { gate.Release(); }
+    }
+
     private async Task Write(byte[] packet)
     {
         using (var writer = new DataWriter()) {
